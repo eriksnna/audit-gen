@@ -1,7 +1,7 @@
 import argparse
-from datetime import date, datetime
+from datetime import date
 
-from app import report, rules, storage
+from app import rules, service, storage
 
 
 def resolve_slugs(args):
@@ -10,6 +10,11 @@ def resolve_slugs(args):
     if not args.client:
         raise SystemExit("Give a client name or use --all.")
     return [args.client]
+
+
+def cmd_ui(args):
+    from app.ui import run
+    run()
 
 
 def cmd_list(args):
@@ -37,14 +42,7 @@ def cmd_report(args):
             for problem in problems:
                 print(f"  - {problem}")
             continue
-        today = datetime.strptime(args.date, "%Y-%m-%d")
-        result = rules.evaluate(week, catalog, today)
-        stem = report.file_stem(week)
-        html_path = storage.OUTPUT_DIR / f"{stem}.html"
-        text_path = storage.OUTPUT_DIR / f"{stem}.txt"
-        storage.OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-        html_path.write_text(report.build_html(week, result), encoding="utf-8")
-        text_path.write_text(report.build_message(week, result), encoding="utf-8")
+        result, html_path, text_path, _ = service.generate(week, catalog)
         print(f"[{slug}] status: {result['status']}")
         if result["skipped"]:
             print(f"  not documented (not audited or last backup > {rules.MAX_AGE_DAYS} days): {', '.join(result['skipped'])}")
@@ -53,7 +51,8 @@ def cmd_report(args):
 
 def build_parser():
     parser = argparse.ArgumentParser(description="Weekly Acronis backup audit")
-    sub = parser.add_subparsers(dest="command", required=True)
+    sub = parser.add_subparsers(dest="command")
+    sub.add_parser("ui", help="open the window (default)").set_defaults(func=cmd_ui)
     sub.add_parser("list", help="list clients").set_defaults(func=cmd_list)
     for name, func, text in (("init", cmd_init, "create blank week file(s)"),
                              ("report", cmd_report, "generate HTML and client message")):
@@ -67,4 +66,4 @@ def build_parser():
 
 if __name__ == "__main__":
     args = build_parser().parse_args()
-    args.func(args)
+    (args.func if args.command else cmd_ui)(args)
