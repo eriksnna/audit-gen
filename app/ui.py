@@ -27,6 +27,9 @@ CHIPS = {"pending": ("#26262C", MUTED), "success": ("#12301F", "#4ADE80"), "warn
 TRI_LABELS = ["—", "Sim", "Não"]
 TRI_VALUES = [None, True, False]
 CATEGORY_LABELS = {"warning": "Alerta", "silent_failure": "Falha silenciosa", "error": "Erro"}
+CATEGORY_NAMES = {**CATEGORY_LABELS, "none": "Sem efeito no status"}
+CATEGORY_COLORS = {"none": MUTED, "warning": STATE_COLORS["warning"],
+                   "silent_failure": STATE_COLORS["silent_failure"], "error": STATE_COLORS["error"]}
 MONTHS = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho",
           "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"]
 WEEKDAYS = ["S", "T", "Q", "Q", "S", "S", "D"]
@@ -122,44 +125,15 @@ def apply_style(root):
               lightcolor=[("!active", "#2E2E36")], darkcolor=[("!active", "#2E2E36")])
 
 
-class Card(tk.Canvas):
-    instances = []
-
-    @classmethod
-    def refit(cls):
-        for card in cls.instances:
-            if not card.expand:
-                card.fit()
-
-    def __init__(self, parent, expand=False, width=None, radius=14, pad=12, fill=PANEL, outer=BG):
-        super().__init__(parent, bg=outer, highlightthickness=0, bd=0, width=width or 1, height=1)
-        self.expand, self.radius, self.pad, self.fill = expand, radius, pad, fill
-        Card.instances.append(self)
-        self.inner = tk.Frame(self, bg=fill)
-        self.window = self.create_window(pad, pad, window=self.inner, anchor="nw")
-        self.bind("<Configure>", self.on_canvas)
-        if not expand:
-            self.inner.bind("<Configure>", self.fit)
-
-    def fit(self, event=None):
-        height = self.inner.winfo_reqheight() + 2 * self.pad
-        if int(float(self.cget("height"))) != height:
-            self.configure(height=height)
-
-    def on_canvas(self, event):
-        if not self.expand:
-            self.fit()
-        width, height = event.width, event.height
-        options = {"width": max(width - 2 * self.pad, 1)}
-        if self.expand:
-            options["height"] = max(height - 2 * self.pad, 1)
-        self.itemconfigure(self.window, **options)
-        self.delete("bg")
-        r, x0, y0, x1, y1 = self.radius, 1, 1, width - 1, height - 1
-        points = [x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y1 - r, x1, y1, x1 - r, y1,
-                  x0 + r, y1, x0, y1, x0, y1 - r, x0, y0 + r, x0, y0]
-        self.create_polygon(points, smooth=True, fill=self.fill, outline=BORDER, tags="bg")
-        self.tag_lower("bg")
+class Card(tk.Frame):
+    def __init__(self, parent, expand=False, width=None, pad=12):
+        super().__init__(parent, bg=PANEL, highlightthickness=1, highlightbackground=BORDER,
+                         highlightcolor=BORDER)
+        self.inner = tk.Frame(self, bg=PANEL)
+        self.inner.pack(fill="both", expand=True, padx=pad, pady=pad)
+        if width:
+            self.configure(width=width)
+            self.pack_propagate(False)
 
 
 def dotted(parent, bg=PANEL):
@@ -412,8 +386,17 @@ class AlertEditor:
         caption(self.catalog_frame, "Alertas do catálogo").pack(anchor="w", pady=(0, 6))
         frame, self.catalog_list = make_list(self.catalog_frame, 6, tk.MULTIPLE, select_bg="#3A2219", select_fg="#FFB199")
         frame.pack(fill="both", expand=True)
-        for alert_id in self.ids:
-            self.catalog_list.insert(tk.END, f'  {catalog[alert_id]["name"]}')
+        for index, alert_id in enumerate(self.ids):
+            entry = catalog[alert_id]
+            self.catalog_list.insert(tk.END, f'  {entry["name"]}')
+            color = CATEGORY_COLORS[entry["category"]]
+            self.catalog_list.itemconfig(index, fg=color, selectforeground=color)
+        self.detail = tk.Label(self.catalog_frame, text="Passe o mouse sobre um alerta para ver a mensagem do console.",
+                               font=Fonts.caption, bg=PANEL, fg=MUTED, anchor="nw", justify="left", height=3,
+                               wraplength=340)
+        self.detail.pack(fill="x", pady=(6, 0))
+        self.hovered = None
+        self.catalog_list.bind("<Motion>", self.hover)
 
         self.custom_frame = ttk.Frame(custom_parent)
         caption(self.custom_frame, "Alertas avulsos · só desta semana").pack(anchor="w", pady=(0, 6))
@@ -424,6 +407,15 @@ class AlertEditor:
         for text, command, style in (("+ Novo", self.add, "LinkAccent.TButton"), ("Editar", self.edit, "Link.TButton"),
                                      ("Remover", self.remove, "Link.TButton")):
             ttk.Button(row, text=text, style=style, width=8, command=command).pack(side="left")
+
+    def hover(self, event):
+        index = self.catalog_list.nearest(event.y)
+        if index == self.hovered or not 0 <= index < len(self.ids):
+            return
+        self.hovered = index
+        entry = self.catalog[self.ids[index]]
+        message = entry.get("console_message") or entry["client_text"]
+        self.detail.configure(text=f'{CATEGORY_NAMES[entry["category"]]}  ·  {message}')
 
     def load(self, block):
         alerts = block.get("alerts", [])
@@ -714,6 +706,7 @@ class App:
         self.items = [("servers", s) for s in self.week["servers"]] + \
                      [("sql_instances", s) for s in self.week["sql_instances"]]
         self.current = None
+        self.item_list.delete(0, tk.END)
         self.observations.delete("1.0", tk.END)
         self.observations.insert("1.0", self.week.get("observations", ""))
         self.show_workspace()
@@ -733,15 +726,14 @@ class App:
         return rules.item_status(item, self.catalog, key == "servers")
 
     def refresh_items(self):
-        keep = self.item_list.curselection()
-        self.item_list.delete(0, tk.END)
+        if self.item_list.size() != len(self.items):
+            self.item_list.delete(0, tk.END)
+            for key, item in self.items:
+                kind = "" if key == "servers" else "   SQL"
+                self.item_list.insert(tk.END, f'  ●  {item["name"]}{kind}')
         for index, (key, item) in enumerate(self.items):
-            kind = "" if key == "servers" else "   SQL"
-            self.item_list.insert(tk.END, f'  ●  {item["name"]}{kind}')
             color = STATE_COLORS[self.item_state(key, item)]
             self.item_list.itemconfig(index, fg=color, selectforeground=color)
-        for index in keep:
-            self.item_list.selection_set(index)
 
     def select(self):
         self.commit()
@@ -770,7 +762,6 @@ class App:
             self.exceptions_box.pack(fill="x", pady=(10, 0))
             self.refresh_exceptions()
         self.refresh_items()
-        self.root.after_idle(Card.refit)
 
     def commit(self):
         if not self.current:
