@@ -7,6 +7,8 @@ DATE_FORMAT = "%Y-%m-%d %H:%M"
 MAX_AGE_DAYS = 30
 SERVER_FIELDS = ("protected", "last_point", "restore_listed_dirs", "incremental_size", "total_size")
 SQL_FIELDS = ("protected", "last_point")
+CUSTOM_FIELDS = ("title", "client_text", "category")
+CUSTOM_CATEGORIES = {"error", "silent_failure", "warning"}
 
 
 def parse_point(value):
@@ -23,13 +25,45 @@ def is_audited(item, today):
     return today - parse_point(item["last_point"]) <= timedelta(days=MAX_AGE_DAYS)
 
 
-def alert_refs(item):
-    for alert_id in item.get("alerts", []):
-        yield item["name"], alert_id
+def owned_blocks(item):
+    yield item["name"], item
     for exc in item.get("exceptions", []):
-        owner = f'{item["name"]} / {exc["database"]}'
-        for alert_id in exc.get("alerts", []):
-            yield owner, alert_id
+        yield f'{item["name"]} / {exc["database"]}', exc
+
+
+def alert_refs(item, catalog):
+    for owner, block in owned_blocks(item):
+        for alert_id in block.get("alerts", []):
+            yield owner, alert_id, catalog[alert_id]
+        for n, custom in enumerate(block.get("custom_alerts", [])):
+            yield owner, f"custom:{owner}:{n}", {
+                "name": custom["title"],
+                "category": custom["category"],
+                "client_text": custom["client_text"],
+                "section": "alerts",
+                "show_in_report": True,
+            }
+
+
+def check_alerts(item, catalog, where):
+    problems = []
+    for exc in item.get("exceptions", []):
+        if not exc.get("database"):
+            problems.append(f"{where}: exception without 'database'")
+            return problems
+    for owner, block in owned_blocks(item):
+        for alert_id in block.get("alerts", []):
+            if alert_id not in catalog:
+                problems.append(f"{where} / {owner}: unknown alert '{alert_id}'")
+        for n, custom in enumerate(block.get("custom_alerts", []), 1):
+            tag = f"{where} / {owner}: custom alert #{n}"
+            for field in CUSTOM_FIELDS:
+                if not str(custom.get(field) or "").strip():
+                    problems.append(f"{tag}: missing '{field}'")
+            category = custom.get("category")
+            if category and category not in CUSTOM_CATEGORIES:
+                problems.append(f"{tag}: invalid category '{category}' (use {', '.join(sorted(CUSTOM_CATEGORIES))})")
+    return problems
 
 
 def find_problems(week, catalog):
@@ -51,9 +85,7 @@ def find_problems(week, catalog):
             for field in fields:
                 if item.get(field) in (None, ""):
                     problems.append(f"{where}: missing '{field}'")
-            for _, alert_id in alert_refs(item):
-                if alert_id not in catalog:
-                    problems.append(f"{where}: unknown alert '{alert_id}'")
+            problems += check_alerts(item, catalog, where)
     return problems
 
 
@@ -63,20 +95,18 @@ def item_status(item, catalog, is_server):
         statuses.append("error")
     if is_server and item["restore_listed_dirs"] is False:
         statuses.append("error")
-    for _, alert_id in alert_refs(item):
-        category = catalog[alert_id]["category"]
-        statuses.append("success" if category == "none" else category)
+    for _, _, alert in alert_refs(item, catalog):
+        statuses.append("success" if alert["category"] == "none" else alert["category"])
     return worst(statuses)
 
 
 def group_alerts(entries, catalog):
     groups = {}
     for entry in entries:
-        for owner, alert_id in alert_refs(entry["item"]):
-            alert = catalog[alert_id]
+        for owner, key, alert in alert_refs(entry["item"], catalog):
             if not alert["show_in_report"]:
                 continue
-            group = groups.setdefault(alert_id, {"alert": alert, "owners": []})
+            group = groups.setdefault(key, {"alert": alert, "owners": []})
             if owner not in group["owners"]:
                 group["owners"].append(owner)
     return list(groups.values())

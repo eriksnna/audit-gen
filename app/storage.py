@@ -78,6 +78,7 @@ def blank_week(client, date):
                 "incremental_size": "",
                 "total_size": "",
                 "alerts": [],
+                "custom_alerts": [],
                 "note": "",
             }
             for name in client.get("servidores", [])
@@ -90,6 +91,7 @@ def blank_week(client, date):
                 "last_point": "",
                 "databases": list(inst.get("bancos", [])),
                 "alerts": [],
+                "custom_alerts": [],
                 "exceptions": [],
                 "note": "",
             }
